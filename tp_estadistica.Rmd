@@ -1,0 +1,1485 @@
+---
+title: "Tp Estadistica"
+author: "Carlos Aular, Juan Martin Pedrozo, Carola de la Colina, Jaime Lopez Garrido"
+date: "`r Sys.Date()`"
+header-includes:
+  - \usepackage[spanish]{babel}
+  - \usepackage{titling}
+  - \pretitle{\begin{center}
+    \includegraphics[width=2in,height=2in]{logo.jpg}\LARGE\\}
+  - \posttitle{\end{center}}
+output:
+  pdf_document: 
+    latex_engine: xelatex
+    toc: true
+    toc_depth: 3
+    includes: 
+      before_body: "newline.tex"
+bibliography: bibliography.bib
+csl: apa.csl
+nocite: '@*'
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+knitr::opts_knit$set(root.dir = here::here())
+```
+
+```{r, echo=FALSE, results='asis'}
+cat("\\newpage")
+```
+
+```{r libraries, include=FALSE}
+library(tidyverse)
+library(tidyr)
+library(dplyr)
+library(moments)
+library(sampling)
+library(ggplot2)
+library(knitr)
+library(kableExtra)
+library(naivebayes)
+library(caret)
+library(here)
+library(boot)
+library(repmis)
+library(glue)
+```
+
+
+```{r config, include=FALSE}
+set.seed(123)
+setwd("/Users/yeyemac/Documents/Maestria/Estadistica/TP-estadistica")
+options(scipen=999)
+rm(list = ls())
+```
+
+
+```{r cv_function, include=FALSE}
+cv <- function(x, na.rm = TRUE) {
+  if (na.rm) x <- x[!is.na(x)]
+  
+  return((sd(x) / mean(x)) * 100)
+}
+```
+
+
+```{r stats_function, include=FALSE}
+stats_simple_dataset <- function(data, na.rm = TRUE) {
+
+  # Solo variables numéricas
+  vars_numericas <- data[sapply(data, is.numeric)]
+  
+  if (ncol(vars_numericas) == 0) {
+    stop("No hay variables numéricas en el dataset")
+  }
+  
+
+  resultado <- data.frame(
+    Minimo = sapply(vars_numericas, min, na.rm = TRUE),
+    Maximo = sapply(vars_numericas, max, na.rm = TRUE),
+    Media = sapply(vars_numericas, mean, na.rm = TRUE),
+    Mediana_Q2 = sapply(vars_numericas, median, na.rm = TRUE),
+    Desv_Std = sapply(vars_numericas, sd, na.rm = TRUE),
+    Varianza = sapply(vars_numericas, var, na.rm = TRUE),
+    Coeficiente_Variacion = sapply(vars_numericas, cv, na.rm = TRUE),
+    Q1 = sapply(vars_numericas, quantile, 0.25, na.rm = TRUE),
+    Q3 = sapply(vars_numericas, quantile, 0.75, na.rm = TRUE),
+    IQR = sapply(vars_numericas, IQR, na.rm = TRUE),
+    Asimetria = sapply(vars_numericas, skewness, na.rm = TRUE),
+    Curtosis = sapply(vars_numericas, kurtosis, na.rm = TRUE)
+  )
+  
+  # Redondear
+  resultado[1:12] <- round(resultado[1:12], 4)
+  
+  return(resultado)
+}
+```
+
+
+```{r histogram_function, include=FALSE}
+histograma_completo <- function(variable) {
+  # Calcular límite Y 
+  h_temp <- hist(variable, plot = FALSE, breaks = "FD")
+  
+  # Crear histograma
+  variable_name <- sub(".*\\$", "", deparse(substitute(variable)))
+  
+  hist(variable, 
+       main = paste0("Distribución de ", variable_name),
+       xlab = "Valores",
+       ylab = "Frecuencia",
+       col = "steelblue",
+       breaks = "FD",
+       border = "white")
+  
+  # Líneas de referencia
+  abline(v = mean(variable, na.rm = TRUE), col = "red", lwd = 2, lty = 2)
+  abline(v = median(variable, na.rm = TRUE), col = "blue", lwd = 2, lty = 2)
+  
+  # Leyenda simple
+  legend("topright", 
+         legend = c("Media", "Mediana"),
+         col = c("red", "blue"), 
+         lty = 2, lwd = 2)
+}
+```
+
+# Ejercicio 1: Análisis de Datos de Enfermedades en Plantas
+
+
+```{r load_data, include=FALSE}
+# Leer el dataset
+base_plant_data <- read.csv('plant_disease_dataset.csv')
+
+# Cantidad de muestras 
+n <- 1000
+
+```
+
+## Descripción del Dataset:
+Se selecciono el Dataset "Plant Disease classification" o Clasificacion de enfermedades en plantas, consiste en mediciones ambientales echas a diferentes granjas y clasificarlas en que si tienen una enfermedad o no.
+
+Estas mediciones son:
+
+- Temperatura -> `temperature` en Grados Celcius
+- Humedad -> `humidity` en porcentaje
+- Lluvia -> `rainfall` en milimetros
+- PH del suerlo -> `soil_ph` en acidez/alcalinidad
+	- 0(acido) a 14(alcalinidad)
+	- 7 representa neutralidad
+
+La variable binaria y predictiva:
+
+- Presenta Enfermedad `disease_present`
+	- 0 = Saludable
+	- 1 = Enferma
+
+## Muestreo Estratificado
+
+Estas 5 variables representa el dataset donde la **Poblacion** es representada por todas la granjas en un region determinada donde se obtuvo una muestra de 10.000 registros y para fines de este ejercicio uilizaremos una muestra de 1000 registros estraficada con la variable `disease_present`
+
+
+```{r stratified_sampling, include=FALSE}
+# Muestreo estratificado
+muestra_estratificada <- base_plant_data |>
+  group_by(disease_present) |>
+  sample_n(size = round(n() * (n/nrow(base_plant_data))), replace = FALSE) |>
+  ungroup()
+
+head(muestra_estratificada, 5)
+
+# Verificar proporciones según la variable objetivo 
+proporcion_datos <- prop.table(table(base_plant_data$disease_present))
+proporcion_muestras <- prop.table(table(muestra_estratificada$disease_present)) 
+```
+
+Nos da una proporcion de los datos y la muestra:
+
+```{r, echo=FALSE}
+cat("Proporción original:", round(proporcion_datos, 3), "\n")
+cat("Proporción muestra:", round(proporcion_muestras, 3), "\n")
+```
+
+```{r descriptive_stats, include=FALSE}
+# Separar las variables continuas
+muestra_estratificada_cont <- subset(muestra_estratificada, 
+                                     select = -disease_present)
+
+# Aplicar la función para obtener las estadísticas de las variables continuas
+stats_muestra_strat <- stats_simple_dataset(muestra_estratificada_cont)
+
+```
+
+## Tabla de Estadísticos de las variables
+
+Calculamos los estadisticos para las variables continuas mostrados en la siguiente tabla:
+
+```{r stats_table_simple, echo=FALSE}
+# Preparar datos para mejor visualización en PDF
+stats_display <- stats_muestra_strat |>
+ rownames_to_column("Variable") |>
+ select(Variable, Minimo, Maximo, Media, Mediana_Q2, Desv_Std, 
+        Coeficiente_Variacion, Q1, Q3, IQR, Asimetria, Curtosis) |>
+ # Transponer para mejor ajuste en PDF
+ column_to_rownames("Variable") |>
+ t() |>
+ as.data.frame() |>
+ rownames_to_column("Estadística")
+
+# Crear tabla optimizada para PDF
+kable(stats_display, 
+     caption = "Estadísticas Descriptivas de la Muestra",
+     digits = 3,
+     align = c('l', rep('c', ncol(stats_display)-1)),
+     col.names = c("Estadística", "Temperature", "Humidity", "Rainfall", "Soil pH")) |>
+ kable_styling(latex_options = c("scale_down", "hold_position"),
+               font_size = 9) |>
+ row_spec(0, bold = TRUE) |>
+ column_spec(1, bold = TRUE)
+``` 
+
+Para las estadisticas de las variables ambientales se puede analizar lo siguiente:
+
+- **Temperatura** `temperature`
+	- Tendencia: Media y mediana muy cercanas presentando una distribución casi simetrica y por su forma aproximándose a una distribución normal
+
+	- Amplitud: con un minimo de 10 grados y un maximo de 56 grados considerando una presencia de outliers a partir de 40 grados se considera una amplitud considerable promediando temperaturas de 25.8
+
+	- Variabilidad: con un IQR de 7.3 grados tiene poca variabilidad en la seccion central pero un 23.2% en toda la distribución que se podria considerar como variabilidad moderada siendo mayor a un 10%
+
+	- Forma: Tiene una distribución leptocurtica siendo la curtosis 5.8 > 3 es decir altamente apuntada y con asimetria positiva indicando cola hacia la derecha
+- **Humedad** `humidity`
+	- Tendencia: Una distribución multimodal donde los picos estan al rededor del 35% y 80% humedad aproximándose con los quartiles a 25%  y al 75%, la mediana se situa a 72% de humedad indicando que el 50% de los registros se situan en el 30% de mayor humedad
+	
+	- Amplitud: con un minimo de 10% y un maximo de 100% de humedad nos indica que los registros tienen casi todo el espectro de la humedad con prevalencia en las granjas con mayor humedad con un promedio de 62.3% el IQR coincide con la diferencia de los dos picos en la distribución que es igual a 39.8% de humedad
+
+	- Variabilidad: el CV es igual al 35.9 indicando una variabilidad alta donde se podria considerar que el promedio no es del todo representativo de la distribución
+
+	- Forma: Asimetria negativa indicando concentracion en valores altos y cercana a 0 (0.18) indicando que los dos picos aproximan a ser balanceados, con una curtosis 1.6 indicando que no hay concentracion alrededor de la media debido a la concentracion alrededor de los quartiles Q1 y Q3
+- **precipitación** `rainfall`
+	- Tendencia: Con una distribución con sesgo a valores bajo, la media y la mediana estan en los valores 6.9 mm y 9.7mm respectivamente y Q3 se situa a 13.8mm esto en relacion con un maximo de 68.78 claramente la tendencia es que la mayoria de las granjas (75%) tienen precipaciones de poca cantidad de agua
+
+	- Amplitud: el rango va de 0mm a 68mm donde la prevalencia son granjas que tienen pocas precipitaciones es decir hay granjas que se consideran outliers que reciben una gran cantidad de agua muy por encima de la mediana
+
+	- Variabilidad: CV del 99.1% es decir la variabilidad es casi igual de grande que la media, esto es consecuente de un rango muy alto y mucha presencia de 0 y valores extremos, la heterogeneidad es extrema indicando que las regiones de las granjas varian considerablemente
+
+	- Forma: la distribución se asemeja a una distribución Gamma donde los valores bajos son los que tienen mas peso con asimetria positiva y curtosis muy alta indican este comportamiento
+
+- **ph del suelo** `soil_ph`
+	- Tendencia: con una distribución que se asemeja a una distribución uniforme, un pico ligeramente mas fuerte ocurre alrededor de las medidas 5 y 6 en la unidad de medida
+
+	- Amplitud: la concentracion de la unidad va de 4 a 8.5, el IQR es de 2.2 indicando que un aproximado del 50% de los datos estan en ese rango y el otro 50% afuera es decir menos que Q1 y mayor a Q3 esto se relaciona a la aproximacion de la distribución uniforme que se tiene
+
+	- Variabilidad: el CV es del 20.8% la mas baja del dataset indicando un nivel constante alrededor de la proporcion de los registros
+
+	- Forma: Con una distribución que se aproxima a una Uniforme y una curtosis a 1.8 y una asimetria aproximándose a 0 confirman este comportamiento
+	
+	
+## Graficos de Distribuciones
+
+### Rainfall (Precipitaciones)
+
+```{r hist_rainfall, fig.width=8, fig.height=6, echo=FALSE}
+histograma_completo(muestra_estratificada_cont$rainfall)
+```
+
+### Temperature (Temperatura)
+
+```{r hist_temperature, fig.width=8, fig.height=6, echo=FALSE}
+histograma_completo(muestra_estratificada_cont$temperature)
+```
+
+### Humidity (Humedad)
+
+```{r hist_humidity, fig.width=8, fig.height=6, echo=FALSE}
+histograma_completo(muestra_estratificada_cont$humidity)
+```
+
+### Soil pH (Variable de Mayor Simetría)
+
+```{r hist_soil_ph, fig.width=8, fig.height=6, echo=FALSE}
+histograma_completo(muestra_estratificada_cont$soil_pH)
+```
+
+```{r, echo=FALSE, results='asis'}
+cat("\\newpage")
+```
+
+# Ejercicio N° 2: Probabilidad
+
+## Parte 1:
+
+1.  Si lanzamos una moneda, ¿Cuál es la probabilidad esperada de obtener una cara?. Si lanzamos una moneda 10 veces, ¿Cuál es la cantidad esperada de caras?
+
+La probabilidad esperada sera el cociente entre el evento en cuestion sobre la suma de eventos posibles. La probabilidad esperada de caras lugo de lanzar 10 veces se calcula multiplicando la probabilidad anterior por 10
+
+```{r include=FALSE}
+
+p_1_tirada = 1/2
+p_10_tiradas = (1/2)*10
+
+```
+
+La probabilidad esperada de una tirada es 1/2 y la de 10 tiradas es 5.
+
+2.  Lanzar una moneda 10 veces y contar el número de caras. Repetirlo 8 veces y almacenar el número de caras para cada una.
+
+
+```{r}
+
+# Simulacion
+
+lanzamientos <- sample(c(0, 1), size = 10, replace = TRUE)
+
+numero_de_caras <- sum(lanzamientos)
+
+```
+
+```{r echo=FALSE}
+print(paste("Resultados: ", 
+            paste(lanzamientos, collapse = ", "),
+            "Número de caras obtenidas:", numero_de_caras))
+```
+
+Se repite este experimento 8 veces y el resultado se va almacenando en una lista
+
+```{r echo=FALSE}
+resultados_8_veces <- c()
+
+for (i in 1:8) {
+  lanzamientos_2 <- sample(c(0, 1), size = 10, replace = TRUE)
+  num_caras <- sum(lanzamientos_2)
+  resultados_8_veces <- c(resultados_8_veces, num_caras)
+}
+
+print("Resultado de experimento repetido 8 veces")
+print(resultados_8_veces)
+print("Media")
+mean(resultados_8_veces)
+```
+
+3.  Lanzar una moneda 10 veces, contar el número de caras, almacenar el resultado y repetirlo 1000 veces. resultados_1000 \<- c()
+
+```{r echo=FALSE}
+resultados_1000 <- c()
+for (i in 1:1000) {
+  lanzamientos_3 <- sample(c(0, 1), size = 10, replace = TRUE)
+  num_caras_3 <- sum(lanzamientos_3)
+  resultados_1000 <- c(resultados_1000, num_caras_3)
+}
+
+print("Resultado de experimento repetido 1000 veces")
+print(resultados_1000)
+print("Estadisticas")
+summary(resultados_1000)
+```
+
+4.  ¿Cómo difieren los resultados del experimento en (2) de los resultados en el experimento (3)? Justificar
+
+  Con **pocas repeticiones (8):** Los resultados muestran una gran variabilidad. El valor de la media obtenido se encuentra alrededor de 5, el valor esperado, sin embargo, muestra una gran variabilidad al realizar diferentes experimentos
+
+  Con **muchas repeticiones (1000)**, la Ley de los Grandes Números dice que el promedio de los resultados observados se aproximará cada vez más a la probabilidad o cantidad esperada teórica con el aumento de eventos realizados. En este caso el valor obtenido de la media sera mas cercano al valor esperado.
+
+  Ley de los Grandes Números: a medida que el número de ensayos (repeticiones) aumenta, la frecuencia observada de un evento se acerca a su probabilidad teórica.
+
+## Parte 2:
+
+Una persona te propone jugar un juego con dados , el cual te solicita tirar 2 dados.
+
+Si sale un 7, te pagaran \$3
+
+Si sale un 11, te pagaran \$5
+
+Si sale cualquier otra combinacion, deberas pagar \$0.70
+
+Usar expand.grid para obtener todas las combinaciones de dos dados
+
+```{r echo=FALSE}
+valores_dado <- 1:6
+
+todas_las_combinaciones <- expand.grid(Dado1 = valores_dado, Dado2 = valores_dado)
+print("Todas las combinaciones")
+print(todas_las_combinaciones)
+
+sumas_dados <- c(todas_las_combinaciones$Dado1 + todas_las_combinaciones$Dado2)
+print("Suma de dados")
+print(sumas_dados)
+
+print("Frecuencia de cada suma:")
+print(table(sumas_dados))
+
+```
+
+1. ¿Cuál es la probabilidad de sacar un siete?
+
+```{r}
+P_7 <- 6/36 #= 1/6
+```
+
+2.  ¿Cuál es la probabilidad de sacar un once?
+
+```{r}
+P_11 <- 2/36 #= 1/18
+```
+
+3\. ¿Cuál es la probabilidad de sacar un siete o un once?
+
+```{r}
+P_7_U_11 <- P_7 + P_11 #= 8/36 = 2/9
+```
+
+4.  Simular tirar 2 dados mediante la función Roll1Dice(). Simular tirar 2 dados 100 veces y almacenar los resultados. #Calcular los puntos anteriores (1, 2 y 3) a partir de los datos.
+
+```{r}
+Roll1Dice <- function() {
+  sample(1:6, 1)}
+
+resultados_100_tiradas <- c()
+
+for (i in 1:100) {
+  dado1 <- Roll1Dice()
+  dado2 <- Roll1Dice()
+  suma_actual <- dado1 + dado2
+  resultados_100_tiradas <- c(resultados_100_tiradas, suma_actual)
+}
+```
+
+1. Probabilidad simulada de sacar un 7
+
+```{r echo=FALSE}
+conteo_siete <- sum(resultados_100_tiradas == 7) 
+prob_siete <- conteo_siete /length(resultados_100_tiradas)
+
+print(prob_siete)
+
+```
+
+2.  Probabilidad simpulada de sacar un 11
+
+```{r echo=FALSE}
+conteo_once <- sum(resultados_100_tiradas == 11) 
+prob_once <- conteo_once / length(resultados_100_tiradas)
+
+print(prob_once)
+```
+
+3.  Probabilidad simulada de sacar un 7 o un 11
+
+```{r echo=FALSE}
+conteo_siete_o_once <- sum(resultados_100_tiradas == 7 | resultados_100_tiradas == 11)
+prob_siete_o_once <- conteo_siete_o_once / length(resultados_100_tiradas)
+
+print(prob_siete_o_once)
+
+```
+
+4.  Contar cuantas veces aparecio un 7 o un 11
+
+```{r echo=FALSE}
+conteo_siete_o_once <- sum(resultados_100_tiradas == 7 | resultados_100_tiradas == 11)
+prob_siete_o_once <- conteo_siete_o_once / length(resultados_100_tiradas)
+print(prob_siete_o_once)
+
+```
+
+5.  Suponga que jugó 10 veces y obtuvo una ganancia de \$ 30. ¡Qué fácil parece ser el juego! ¡Debería seguir jugando! ¿Es correcta la suposición? Demostrar con una simulación.
+
+    ```{r}
+
+    P_7 = 1/6# Sacar 7: Pagas $3
+    P_11 = 1/18# Sacar 11: Pagas $5
+    otra_combinacion <- 1 - P_7 - P_11 #otra combinación: Pagas $0.70. 
+    ```
+
+    Valor esperado:
+
+    ```{r}
+    VE = (3 * 6/36)+(5 * 2/36)-(0.70 * 28/36) #= $0.2333
+
+    ```
+
+en esta ultima situación el valor esperado es mayor por lo que deberíamos aceptar esta opción. Esperaríamos ganar \$0.23 en promedio. Si jugamos 10 veces el valor esperado es:
+
+```{r echo=FALSE}
+VE_10_veces = VE * 10 
+print(VE_10_veces)
+```
+
+El valor esperado luego de tirar 10 veces es de 2.33. Esto nos dice que el juego nos favorece, sin embargo haber ganado \$30 fue suerte, o mejor dicho, un resultado no tipico estadisticamente ya que no se espera ganar este monto en las tiradas.
+
+
+# Ejercicio N° 3: Variables Aleatorias
+
+El presente ejercicio aborda la simulación de variables aleatorias
+normales y la exploración de sus propiedades, particularmente en
+relación con el Teorema Central del Límite y las propiedades de la
+esperanza y la varianza para sumas de variables aleatorias.
+
+## Parte 1
+
+### Simulación de la suma de dos variables normales
+
+En este apartado se demuestra la simulación de la suma de dos variables
+aleatorias normales estándar para dos tamaños de muestra: n = 10 y n =
+100. Asi mismo, se procede a la visualización gráfica de las
+distribuciones resultantes con el objetivo de analizar su
+comportamiento.
+
+```{r, include=FALSE}
+  set.seed(123) 
+
+  valores_de_n_31 <- c(10, 100)
+  resultados31 <- list()
+
+  for (n in valores_de_n_31) {
+    suma31 <- numeric(n)  
+    for (i in 1:n) {
+      x31 <- rnorm(2, 0, 1)
+      suma31[i] <- sum(x31)
+  }
+  resultados31[[paste0("n", n)]] <- suma31
+  }
+```
+
+```{r, include=FALSE}
+ df31 <- data.frame(
+    valor = c(resultados31$n10, resultados31$n100),
+    muestra = rep(c("n=10", "n=100"), times = c(10, 100))
+  )
+```
+
+### Gráfico
+
+```{r, echo=FALSE}
+ggplot(df31, aes(x = valor, fill = muestra)) +
+    geom_histogram(alpha = 0.7, bins = 15, position = "identity") +
+    facet_wrap(~ muestra, scales = "free_y") +
+    scale_fill_manual(values = c("n=10" = "red", "n=100" = "blue")) +
+    theme_minimal() +
+    labs(title = "Suma de 2 normales (media 0, sd 1)", x = "Valor", y = "Frecuencia")
+```
+
+Al graficar ambos objetos se observa con claridad el concepto del
+Teorema Central del Límite. Cuando el tamaño muestral es n = 10, el
+histograma (en color rojo) presenta una forma más irregular y
+escalonada. En cambio, al aumentar el tamaño de la muestra a n = 100, la
+forma del gráfico (color azul) se aproxima a una campana, característica
+de la distribución normal. A medida que crece el tamaño de la muestra,
+la distribución de la suma de variables aleatorias independientes tiende
+a una distribución normal, incluso si las variables originales no lo
+fueran. Este comportamiento constituye un aspecto fundamental del
+Teorema Central del Límite.
+
+## Parte 2
+
+### Análisis de la suma de dos variables normales para distintos tamaños de muestra
+
+Se extiende el ejercicio anterior, simulando la suma de dos variables
+normales estándar para tamaños de muestra considerablemente mayores
+(n=100, 1000, 10000, 100000). El objetivo principal es comprobar
+empíricamente que la media de la suma de variables aleatorias es igual a
+la suma de sus medias individuales, y que la varianza de la suma es
+igual a la suma de sus varianzas individuales, asumiendo independencia.
+
+```{r, include=FALSE}
+  set.seed(123) 
+
+  valores_de_n32 <- c(100, 1000, 10000, 100000)
+  resultados32 <- list()
+  
+  for (n in valores_de_n32) {
+    suma32 <- numeric(n)  
+    for (i in 1:n) {
+      x32 <- rnorm(2, 0, 1)
+      suma32[i] <- sum(x32)
+    }
+    resultados32[[paste0("n", n)]] <- suma32
+  }
+```
+
+```{r, include=FALSE}
+  df32 <- data.frame(
+    valor = unlist(resultados32),
+    muestra = rep(paste0("n=", valores_de_n32), times = valores_de_n32)
+  )
+```
+
+### Gráfico
+
+```{r, echo=FALSE}
+  ggplot(df32, aes(x = valor, fill = muestra)) +
+    geom_histogram(alpha = 0.7, bins = 50, position = "identity") +
+    facet_wrap(~ muestra, scales = "free_y") +
+    scale_fill_manual(values = c(
+      "n=100" = "red", 
+      "n=1000" = "orange", 
+      "n=10000" = "yellow",
+      "n=100000" = "lightgreen")) +
+    theme_minimal() +
+    labs(title = "Suma de 2 normales (media 0, sd 1) con distintos tamaños muestrales",
+         x = "Valor", y = "Frecuencia")
+```
+
+La representación gráfica permite observar aún con mayor claridad que,
+al incrementarse el tamaño muestral (de 100 a 100.000), la distribución
+de la suma tiende a adoptar una forma de campana suave y simétrica,
+propia de la distribución normal. Nuevamente este comportamiento resulta
+consistente con lo establecido por el Teorema Central del Límite
+mencionado en el punto anterior.
+
+### Comprobación de las propiedades de la media y la varianza
+
+De acuerdo con las propiedades de la esperanza y la varianza para
+variables aleatorias independientes X_1 y X_2:
+
+-   Esperanza de la suma: E [X_1 + X_2] = E [X_1] + E [X_2]
+
+-   Varianza de la suma: Var [X_1 + X_2] = Var [X_1] + Var [X_2]
+
+Estas relaciones se encuentran claramente establecidas en la literatura estadística clásica (@chao_estadistica_1993). Dado que tanto X_1 como X_2 siguen una distribución normal estándar, los valores teóricos correspondientes a la suma son los siguientes:
+
+-   Media teórica: E[X_1 + X_2] = 0 + 0 = 0
+
+-   Varianza teórica: Var[X_1+X_2] = 1\^2 + 1\^2 = 2
+
+A partir de la simulación realizada, se obtuvieron valores empiricos
+utiles para poder realizar una comparación. Los resultados de dicha
+simulación se presentan a continuación:
+
+```{r, echo=FALSE}
+  for (n in valores_de_n32) {
+    suma32_2 <- resultados32[[paste0("n", n)]]
+    valor_esperado32 <- mean(suma32_2)
+    varianza32 <- var(suma32_2)
+    cat("n =", n, "Media:", round(valor_esperado32, 4),
+                  ". Varianza:", round(varianza32, 4), "\n")
+  }
+```
+
+Nota: La función var() en R calcula la varianza muestral (dividida por
+n−1), lo cual puede generar una ligera diferencia con respecto al valor
+de la varianza poblacional teórica.
+
+Como se observa, a medida que el tamaño de la muestra aumenta, los
+valores simulados de la media y la varianza se aproximan a sus
+respectivos valores teóricos esperados.
+
+## Parte 3
+
+### Suma de diez variables normales
+
+En esta sección, el ejercicio incrementa la complejidad al simular la
+suma de diez variables aleatorias normales estándar, manteniendo los
+mismos tamaños de muestra crecientes que en el punto anterior. Asi
+también se le suma el propósito de observar cómo se comportan la media y
+la varianza de la suma en este escenario ampliado.
+
+```{r, include=FALSE}
+  set.seed(123) 
+
+  valores_de_n33 <- c(100, 1000, 10000, 100000)
+  resultados33 <- list()
+  
+  for (n in valores_de_n33) { 
+    suma33 <- numeric(n) 
+    for (i in 1:n) { 
+      x33 <- rnorm(10, 0, 1)
+      suma33[i] <- sum(x33)
+    }
+    resultados33[[paste0("n", n)]] <- suma33
+  }
+```
+
+```{r, include=FALSE}
+  df33 <- data.frame(
+    valor = unlist(resultados33),
+    muestra = rep(paste0("n=", valores_de_n33), times = valores_de_n33)
+  )
+```
+
+### Gráfico
+
+```{r, echo=FALSE}
+  ggplot(df33, aes(x = valor, fill = muestra)) +
+    geom_histogram(alpha = 0.7, bins = 50, position = "identity") +
+    facet_wrap(~ muestra, scales = "free_y") +
+    scale_fill_manual(values = c(
+      "n=100" = "red", 
+      "n=1000" = "orange", 
+      "n=10000" = "yellow",
+      "n=100000" = "lightgreen")) +
+    theme_minimal() +
+    labs(title = "Suma de 10 normales (media 0, sd 1) con distintos tamaños muestrales",
+         x = "Valor", y = "Frecuencia")
+```
+
+En este caso, al incrementar la cantidad de variables aleatorias
+sumadas, la aproximación a la normalidad se torna aún más notoria. Este
+resultado evidencia cómo la cantidad de variables independientes
+involucradas también incide en la rapidez con la que se manifiesta el
+comportamiento asintótico descrito por el Teorema Central del Límite.
+
+Dado que cada una de las diez variables simuladas sigue una distribución normal estándar, sus parámetros poblacionales (la media, la desviación estándar y la varianza) son conocidos. Consecuentemente, de acuerdo con las propiedades matemáticas del valor esperado y la varianza para variables independientes, la suma de dichas diez variables debería presentar una media teórica de 0 y una varianza teórica de 10 (@chao_estadistica_1993).
+
+-   Media = 10 \* 0 = 0
+
+-   Varianza = 10 \* (1\^2) = 10
+
+Al realizar la simulacion se obtuvieron valores empíricos útiles para
+poder realizar una comparación. Los resultados de dicha simulación se
+presentan a continuación:
+
+```{r, echo=FALSE}
+  for (n in valores_de_n33) {
+    suma33_2 <- resultados33[[paste0("n", n)]]
+    media33 <- mean(suma33_2)
+    varianza33 <- var(suma33_2)
+  cat("Tamaño muestral:", n, 
+      "Media:", round(media33, 4),
+      ". Varianza:", round(varianza33, 4), "\n")
+  }
+```
+
+La observación de los resultados simulados valida que, a medida que el
+tamaño muestral aumenta (hasta n=100000), la distribución de la suma de
+variables normales tiende a una forma más suave, parecida a la
+distribución normal. Las medias observadas se acercan a 0 y las
+varianzas a 10.
+
+## Parte 4
+
+### Extra: Simulación de la suma de variables normales con distintas medias y desvíos.
+
+En esta instancia, se simuló la suma de diez variables aleatorias
+normales independientes. Cada una de estas variables poseía una media y
+un desvío estándar distintos. Las medias fueron seleccionadas
+aleatoriamente de un rango entre -5 y 5 (en pasos de 0.5), y los desvíos
+estándar se obtuvieron al azar de valores entre 0.5 y 3 (en pasos de
+0.1). Esos parámetros se mantuvieron fijos a lo largo de toda la
+simulación.
+
+Los valores obtenidos fueron los siguientes:
+
+```{r, include=FALSE}
+  set.seed(123)  
+  
+  valores_de_n34 <- c(100, 1000, 10000, 100000)
+  resultados34 <- list()
+  
+  
+```
+
+```{r, echo=FALSE}
+  medias34 <- sample(seq(-5, 5, by = 0.5), 10, replace = TRUE)
+  sds34 <- sample(seq(0.5, 3, by = 0.1), 10, replace = TRUE)
+  
+  for (i in 1:10) {
+  cat(sprintf("Media %2d: %-6.1f\tsd %2d: %-6.1f\n",
+              i, medias34[i], i, sds34[i]))
+}
+  
+  media_teorica34 <- sum(medias34)
+  var_teorica34 <- sum(sds34^2)
+  cat("\nMedia teórica:", media_teorica34, "\nVarianza teórica:", var_teorica34, "\n\n")
+
+```
+
+A partir de esto, se crearon conjuntos de datos con tamaños de 100,
+1.000, 10.000 y 100.000 elementos. En cada conjunto, se calculó la suma
+de las diez variables normales utilizando los valores ya definidos.
+Finalmente, se midieron la media y la varianza de los resultados en cada
+caso, y se compararon con los valores teóricos obtenidos al sumar
+directamente las medias y las varianzas individuales.
+
+```{r, include=FALSE}
+  for (n in valores_de_n34) {
+    suma34 <- numeric(n)
+    for (i in 1:n) {
+      valores <- rnorm(10, medias34, sds34)
+      suma34[i] <- sum(valores)
+    }
+    resultados34[[paste0("n", n)]] <- suma34
+  }
+  
+```
+
+```{r, include=FALSE}
+  df34 <- data.frame(
+    valor = unlist(resultados34),
+    muestra = rep(paste0("n=", valores_de_n34), times = valores_de_n34)
+  )
+```
+
+### Gráfico
+
+```{r, echo=FALSE}
+  ggplot(df34, aes(x = valor, fill = muestra)) +
+  geom_histogram(alpha = 0.7, bins = 50, position = "identity") +
+  facet_wrap(~ muestra, scales = "free_y") +
+  scale_fill_manual(values = c(
+    "n=100" = "red", 
+    "n=1000" = "orange", 
+    "n=10000" = "yellow",
+    "n=100000" = "lightgreen")) +
+  theme_minimal() +
+  labs(
+    title = paste0("Suma de 10 Normales con medias y desvíos aleatorios\nMedia teórica = ", round(media_teorica34, 2), 
+                   " | Varianza teórica = ", round(var_teorica34, 2)),
+    x = "Valor", y = "Frecuencia"
+  )
+```
+
+Los resultados permiten observar que, al sumar variables normales con
+diferentes medias y desvíos, la distribución resultante conserva la
+forma característica de una normal, en coherencia con el hecho de que la
+suma de normales independientes también sigue una distribución normal.
+
+### Resultados
+
+```{r, echo=FALSE}
+for (n in valores_de_n34) {
+  suma34_n <- resultados34[[paste0("n", n)]]
+  media34 <- mean(suma34_n)
+  varianza34 <- var(suma34_n)
+  cat("n =", n, 
+      "- Media muestral:", round(media34, 4), 
+      "- Varianza muestral:", round(varianza34, 4), "\n")
+}
+```
+
+Al sumar 10 variables aleatorias normales con medias y desvíos
+distintos, observamos que la distribución resultante como ya fue
+mencionado tambien tiende a una normal, cuya media y varianza teóricas
+son la suma de las medias y varianzas individuales. A medida que el
+tamaño muestral aumenta, los valores empíricos de la media y la varianza
+se aproximan a los teóricos.
+
+# Ejercicio N° 4 - Teorema Central del Límite
+
+```{R include=FALSE}
+set.seed(123)
+
+n <- 1000 # Cantidad de muestras
+k <- 30 # Tamano de la muestra
+```
+
+Definimos funciones genericas que seran reutilizadas para todas las
+simulaciones
+```{R}
+hist_with_norm <- function(S, title) {
+  h <- hist(S, plot = FALSE)
+  d <- density(S)
+  hist(S,
+    probability = TRUE,
+    main = title,
+    ylim = c(0, max(c(h$density, d$y)) * 1.1)
+  )
+  lines(
+    d,
+    col = "blue",
+    lwd = 2
+  )
+  curve(
+    dnorm(x,
+      mean = mean(S),
+      sd = sd(S)
+    ),
+    col = "red",
+    lwd = 2,
+    add = TRUE
+  )
+  legend("topright",
+    legend = c("Densidad estimada", "Normal teórica N(0, 1)"),
+    col = c("blue", "red"), lwd = 2
+  )
+}
+standarize_and_compare <- function(S, µ, var, distr_detail) {
+  Z <- (S - k * µ) / (sqrt(k * var))
+  z_mean <- mean(Z)
+  z_var <- var(Z)
+  print(glue("para la variable {distr_detail}, observamos que la variable \
+  estandarizada Z tiende a N(0, 1) ya que su µ={z_mean} y su var={z_var}"))
+}
+```
+
+## Teniendo una variable X ~ P(λ)
+
+Con un Lambda **λ = 1.3**, podemos simular
+n distribuciones y agregarlas en S para corroborar
+si se cumple el Teorema Central del Limite
+```{R}
+λ <- 1.3
+```
+
+Definimos media y varianza teoricas.
+```{R}
+µ <- λ
+var <- λ
+```
+
+Simulamos `n` distribuciones con `k` muestras, y aplicamos la funcion `sum()`
+a cada una de las distribuciones.
+```{R}
+X <- replicate(n, rpois(k, λ))
+S <- apply(X, 2, sum)
+```
+
+Observamos como si ploteamos la densidad estimada de nuestra variable `S`,
+la misma se ajusta bastante bien a la distribucion normal.
+```{R echo=FALSE}
+hist_with_norm(S, "Distribución de medias - Poisson(1.3)")
+```
+
+Si la estandarizamos la variable S mediante la funcion
+$$
+Z = \frac{S - k\mu}{\sqrt{k*\sigma^2}}
+$$
+
+Tenemos que
+```{R echo=FALSE, results = 'asis'}
+standarize_and_compare(S, µ, var, "X ~ P(λ) con λ = 1.3")
+```
+
+## Teniendo una variable X ~ Ex(β)  β>0
+
+Para simular una distribucion exponencial teniendo como
+parametro **µ=1.5**, primero tenemos que convertir este valor
+al valor de **Tasa λ**, ya que la funcion `rexp()` de R esta
+parametrizada por este ultimo valor.
+
+Sabiendo que el valor **λ=1/µ**, entonces podemos simular
+n distribuciones y agregarlas en S para corroborar
+si se cumple el Teorema Central del Limite.
+
+Definimos var, β y λ teoricas.
+```{R}
+µ <- 1.5
+β <- µ
+λ <- 1 / µ
+var <- β^2
+```
+
+Teniendo λ creamos la simulacion y agregamos en S mediante `sum()`.
+```{R}
+X <- replicate(n, rexp(k, λ))
+S <- apply(X, 2, sum)
+```
+
+Observamos como si ploteamos la densidad estimada de nuestra variable `S`,
+la misma se ajusta bastante bien a la distribucion normal.
+```{R echo=FALSE}
+hist_with_norm(S, "Distribución de medias - Exponencial(1/1.5)")
+```
+
+Si la estandarizamos la variable S mediante la funcion
+$$
+Z = \frac{S - k\mu}{\sqrt{k*\sigma^2}}
+$$
+
+Tenemos que
+```{R echo=FALSE, results = 'asis'}
+standarize_and_compare(S, µ, var, "X ~ Ex(β) con µ=1.5")
+```
+
+
+## Teniendo una variable X ~ Un(α,β)
+Teniendo un intervalo de **[5,10]**, podemos simular
+`n` distribuciones y agregarlas en `S` para corroborar
+si se cumple el Teorema Central del Limite
+
+Definimos α y β
+```{R}
+α <- 5
+β <- 10
+```
+
+Definimos la media y varianza teoricas segun
+$$
+Var[X]=\frac{(\beta - \alpha)^2}{12}
+$$
+$$
+E[X]=\frac{(\beta + \alpha)}{2}
+$$
+```{R}
+µ <- (β + α) / 2
+var <- (β - α)^2 / 12
+```
+
+Simulamos `n` distribuciones con los valores definidos y agregamos en `S`
+```{R}
+X <- replicate(n, runif(k, α, β))
+S <- apply(X, 2, sum)
+```
+
+Observamos como si ploteamos la densidad estimada de nuestra variable `S`,
+la misma se ajusta bastante bien a la distribucion normal.
+```{R echo=FALSE}
+hist_with_norm(S, "Distribución de medias - Uniforme(5,10)")
+```
+
+Si la estandarizamos la variable S mediante la funcion
+$$
+Z = \frac{S - k\mu}{\sqrt{k*\sigma^2}}
+$$
+
+Tenemos que
+```{R echo=FALSE, results = 'asis'}
+standarize_and_compare(S, µ, var, "X ~ Un(α,β) con un intervalo de [5,10]")
+```
+
+## Teniendo una variable X ~ Weibull(λ,k)
+Con **k=1.2 y λ=0.5**, podemos simular
+`n` ditribuciones y agregarlas en `S` para corroborar
+si se cumple el Teorema Central del Limite.
+```{R}
+λ <- 0.5
+k_1 <- 1.2
+```
+
+Definimos media y varianza teoricas segun
+$$
+\mu=\lambda*\Gamma(1*\frac{1}{k})
+$$
+
+$$
+\sigma^2=\lambda^2*\left[\Gamma(1+\frac{2}{k})-(\Gamma(1+\frac{1}{k}))^2\right]
+$$
+```{R}
+µ <- λ * gamma(1 + 1 / k_1)
+var <- λ^2 * (gamma(1 + 2 / k_1) - (gamma(1 + 1 / k_1))^2)
+```
+
+Simulamos `n` distribuciones con los valores definidos y agregamos en `S`
+```{R}
+X <- replicate(n, rweibull(k, shape = k_1, scale = λ))
+S <- apply(X, 2, sum)
+```
+
+Observamos como si ploteamos la densidad estimada de nuestra variable `S`,
+la misma se ajusta bastante bien a la distribucion normal.
+```{R echo=FALSE}
+hist_with_norm(S, "Distribución de medias - Weibull(0.5,1.2)")
+```
+
+Si la estandarizamos la variable S mediante la funcion
+$$
+Z = \frac{S - k\mu}{\sqrt{k*\sigma^2}}
+$$
+
+Tenemos que
+```{R echo=FALSE, results = 'asis'}
+standarize_and_compare(S, µ, var, "X ~ Weibull(λ,k) con k=1.2 y λ=0.5")
+```
+
+# Ejericio 5:
+
+**Ejercicio N° 5 - IC y Prueba de Hipótesis (20 puntos) Proceda a cargar el siguiente dataset de un repositorio en github**
+
+```{r include=FALSE}
+
+url = "https://github.com/hllinas/DatosPublicos/blob/main/Estudiantes.Rdata?raw=false"
+repmis::source_data(url)
+datos <- Estudiantes
+# head(datos)
+```
+
+*Realizar los siguientes ejercicios. Interprete todas sus respuestas.* *a) Considerar solamente las observaciones que van desde la 2 hasta la 35 y definir el data frame“datos2a35”. Verificar su tamaño, variables y estructura.*
+
+```{r echo=FALSE}
+datos2a35 <- datos [2:35, ]
+
+print(names(datos2a35))
+str(datos2a35)
+```
+
+*b) Definir el objeto “Sexo” (género de los estudiantes). Conviértalo en factor y diga cuáles son sus respectivos niveles.*
+
+```{r}
+sexo <- datos2a35$Sexo
+print(class(sexo))
+sexo_factor <- as.factor(sexo)
+print(class(sexo_factor))
+print(levels(sexo_factor))
+```
+
+*c) Construir una tabla de frecuencias para la variable Sexo y el diagrama de barras correspondiente.*
+
+```{r echo=FALSE}
+tabla_frecuencias_sexo <- table(sexo_factor)
+print(tabla_frecuencias_sexo)
+
+df_frecuencias_sexo <- as.data.frame(tabla_frecuencias_sexo)
+names(df_frecuencias_sexo) <- c("Genero", "Frecuencia")
+
+
+grafico_barras_sexo <- ggplot(df_frecuencias_sexo, aes(x = Genero, y = Frecuencia, fill = Genero)) +
+  geom_bar(stat = "identity", color = "black") +
+  labs(title = "Distribución de Frecuencias por Género",
+       x = "Género",
+       y = "Número de Estudiantes") +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+print(grafico_barras_sexo)
+```
+
+*d)  Determinar la proporción de mujeres*
+
+Proporcion de mujeres:
+
+```{r echo=FALSE}
+proporcion_mujeres <- sum(sexo_factor == "Femenino") / length(sexo_factor)
+print(proporcion_mujeres)
+```
+
+*e) Mediante el método de la región crítica: Al nivel del 5%, determine si el porcentaje poblacional de mujeres es menor o igual que el 30%. Escribir un resumen del enunciado del problema, verificar los supuestos, concluya, diga cuál es la fórmula, el valor de prueba, el valor crítico, la región crítica e interprete.*
+
+Se busca determinar, con un nivel de significancia alpha=0.05, si la proporción poblacional de mujeres es menor o igual al 30%. Se quiere inferir esta informacion de la poblacion a partir de la muestra dada
+
+Utilizamos la muestra de 34 estudiantes (de datos2a35) para realizar una prueba de hipótesis de una cola a la izquierda.
+
+Para poner a prueba la hipotesis se define:
+
+$$H_0: p \ge 0.30$$
+
+$$H_1: p < 0.30$$ En este caso $H_0$ representa el caso donde la proporción poblacional de mujeres es mayor o igual al 30%, y la Hipotesis alterantiva $H_1$ representa lo que se quiere demostrar, que la proporción poblacional de mujeres es menor al 30%.
+
+Consideramos que la muestra aleatoria: Asumimos que la muestra de estudiantes se seleccionó de manera aleatoria e independiente.
+
+Las observaciones deben ser de tipo binomial, es decir, deben poder reprecentarse mediante la clasificacion exito/ fracaso
+
+Por el Teorema Central del Limite [@ross2006first Capítulo 8], la media muestral se distribuye normalmente como $\bar{X} \sim \mathcal{N}(\mu=\mu_0,\sigma=\sigma_0/\sqrt{n})$ donde $\mu_0$ y $\sigma_0$ son los parámetros poblaciónales.
+
+Para que se cumpla este teorema el tamaño de la muestra debe ser lo suficientemente grande para que la distribución muestral de la proporción se aproxime a una normal.
+
+-   **`p_sombrero`**: Calcula la **proporción de la muestra** ($\hat{p}$), dividiendo los casos favorables entre el tamaño total de la muestra.
+-   **`Z`**: Calcula el **estadístico de prueba Z**. Este valor indica qué tan lejos está la proporción de tu muestra de la proporción hipotética, en términos de desviaciones estándar.
+-   **`z_critico`**: Calcula el **valor crítico Z** para un nivel de significancia del 5% ($\alpha = 0.05$). Este valor marca el límite de la zona de rechazo de la hipótesis nula.
+
+Para tomar una decisión, comparamos el valor Z calculado con el valor Z crítico. Si el Z es menor que el Z crítico, rechazamos la hipótesis nula.
+
+```{r echo=FALSE}
+n <- nrow(datos2a35)
+print(n)
+p_0 <- 0.30 
+
+n_mujeres_muestra <- sum(datos2a35$Sexo == "Femenino")
+print(paste("mujeres en la muestra: ", n_mujeres_muestra))
+
+p_sombrero <- n_mujeres_muestra/n 
+print(paste("p_sombrero ", p_sombrero))
+
+Z = (p_sombrero - p_0)/ sqrt((p_0*(1-p_0))/n)
+print(paste("Z: ",Z))
+
+z_critico <- qnorm(0.05)
+print(paste("Z critico:", z_critico))
+
+
+curve(dnorm(x, mean = 0, sd = 1),
+      from = -4, to = 4, # Rango del eje x
+      main = "Prueba de Hipótesis: Valor Z vs. Valor Crítico",
+      xlab = "Valor Z",
+      ylab = "Densidad")
+ 
+abline(v = -0.449, col = "blue", lty = 1, lwd = 2)
+text(x = -0.0, y = 0.2, labels = "Valor Z", pos = 4, col = "blue")
+
+abline(v = -1.645, col = "red", lty = 2, lwd = 2)
+text(x = -1.645, y = 0.1, labels = "Valor Z Crítico", pos = 2, col = "red")
+```
+
+La region critica en este escenario es (-infinito ; -1.645) y el valor de Z es **-0.449**,
+
+Esto significa que su valor de prueba Z no cae en la región crítica, por lo tanto, no hay suficiente evidencia para rechazar la hipótesis nula
+
+*f) Mediante el método del P-valor: Determine si el porcentaje poblacional de mujeres es menor o igual que el 30%. Halle el P-valor, interprete y compare su decisión con el inciso (e).*
+
+```{r echo=FALSE}
+print(paste("Z: ",Z))
+p_valor <-  pnorm(Z)
+print(paste("p_valor: ",p_valor))
+```
+
+Si P-valor \<= alpha, rechazamos la hipótesis nula. Si P-valor \> alpha, no rechazamos la hipótesis nula
+
+El p-valor es de 0.9998. Es mucho mayor que α=0.05. Como conclusión no podemos rechazar la hipótesis nula. Es decir que la proporción de mujeres que encontramos en la muestra no es lo suficientemente baja como para descartar la posibilidad de que la proporción real en la población sea del 30 % o más.
+
+*g) Realizar la misma prueba del inciso (h) con la función prop.test y #compare los resultados obtenidos.*
+
+```{r}
+n_exitos <- n_mujeres_muestra   
+n_total <- n    
+p_hipotesis_nula <- 0.30
+
+
+prueba_prop <- prop.test(x = n_exitos,
+                         n = n_total,
+                         p = p_hipotesis_nula,
+                         alternative = "less",
+                         correct = FALSE)
+
+print(prueba_prop)
+```
+
+El P-valor es ahora de 0.9997. Como el P-valor (0.9997) es mucho mayor que alpha (0.05), la decisión sigue siendo no rechazar la hipótesis nula. La muestra no da ninguna evidencia para respaldar que la proporción es menor que el 30%.
+
+*h) Construir un intervalo del 95% de confianza para la proporción poblacional de mujeres y compare los resultados obtenidos en los incisos anteriores.*
+
+alpha/2 \<- 0.025 1- alpha/2 \<- 0.975
+
+```{r echo=FALSE}
+Z_alpha_sobre_2 <- qnorm(0.975)
+print("Z alpha sobre 2:")
+print(Z_alpha_sobre_2)
+print("p sombrero:")
+print(p_sombrero)
+
+IC_derecho <- p_sombrero + Z_alpha_sobre_2 * sqrt((p_sombrero*(1-p_sombrero)/n)) 
+
+IC_izquierdo <- p_sombrero - Z_alpha_sobre_2 * sqrt((p_sombrero*(1-p_sombrero)/n)) 
+
+print(paste("El IC es: (", IC_izquierdo, ";", IC_derecho,")"))
+```
+
+
+El intervalo de confianza del 95% para la proporción poblacional de mujeres es (0.4228 ; 0.7536).
+
+Esto significa que estamos un 95% seguros de que la verdadera proporción de mujeres en la población estara entre el 42.28% y el 75.36%, de manera que tiene sentido la decisión previa de no rechazar la hipótesis que plantea que la proporción es "mayor o igual al 30%"
+
+
+Para comparar este resultado con la prueba de hipótesis, podemos ver si el valor de p de la hipotesis nula ( p0 = 0.30) esta incluido o no en el intervalo de confianza (0.4228 ; 0.7536). Se puede apreciar que el valor p0 no se encuentra en dicho intervalo. Esto nos confirma que la proporcion de mujeres es estadisticamente diferente de 0.30
+
+En el siguiente grafico se puede apreciar el intervalo de confianza obtenido
+
+```{r echo=FALSE}
+curve(dnorm(x, mean = 0, sd = 1),
+      from = -2, to = 2,
+      main = "Intervalo de Confianza del 95% en la Curva Normal Z",
+      xlab = "Valor Z",
+      ylab = "Densidad")
+
+
+x_sombreado <- seq(IC_izquierdo, IC_derecho, length.out = 100)
+y_sombreado <- dnorm(x_sombreado)
+polygon(c(IC_izquierdo, x_sombreado, IC_derecho), c(0, y_sombreado, 0), col = "lightblue", border = NA)
+
+
+abline(v = IC_izquierdo, col = "red", lty = 2, lwd = 2)
+abline(v = IC_derecho, col = "red", lty = 2, lwd = 2)
+
+
+text(x = IC_izquierdo, y = 0.1, labels = "-Z (0.4228)", pos = 2, col = "red")
+text(x = IC_derecho, y = 0.1, labels = "+Z (0.7536)", pos = 4, col = "red")
+text(x = p_sombrero, y = 0.1, labels = "media (0.4228)", pos = 3, col = "black")
+```
+
+*i ) Construya intervalos de Confianza del 95% para la media mediante bootstrap con 10000 repeticiones (para la proporción de mujeres en la población)*
+
+```{r}
+
+proporcion_mujeres_bootstrap <- function(data, indices) {
+  muestra_bootstrap <- data[indices]
+  return(sum(muestra_bootstrap == "Femenino") / length(muestra_bootstrap))
+}
+
+
+set.seed(123) 
+resultados_bootstrap_prop <- boot(data = datos2a35$Sexo, 
+                                 statistic = proporcion_mujeres_bootstrap, 
+                                 R = 10000)
+
+```
+
+*3. Construir el Intervalo de Confianza del 95% El método "bca" (Bias-Corrected and Accelerated) es generalmente el más recomendado por su robustez, especialmente si la distribución de la estadística no es perfectamente normal.*
+
+el método bootstrap nos permite construir un intervalo de confianza para la proporción poblacional de mjeres sin utilizar el teorema central del limite, es decir, sin hacer suposiciones. 
+
+```{r echo=FALSE}
+IC_proporcion_bootstrap <- boot.ci(resultados_bootstrap_prop, type = "bca", conf = 0.95)
+print(IC_proporcion_bootstrap)
+```
+El resultado del intervalo de confianza bootstrap es (0.3824, 0.7353). Esto significa que tenemos un 95% de confianza en que la proporción real de mujeres en la población se encuentra en este rango
+
+
+En conclusion, se realizaron dos intervalos, uno mediante boostrap utilizando remuestreo y el otro parametrico, mediante un estadistico Z asumiendo normalidad. Ambos resultados dieron un intervalo de confianza parecido. La proporcion del 30% planteada en la hipotesis nula no se encuentra en ninguno de los dos rangos por lo que podria decirse que la proporcion de mujeres en la poblacion es significativamente mayor al 30%. Ademas podemos concluir que fue un buen metodo asumir normalidad con el teorema central del limite en la construccion del intervalo anterior
+
+
+# Ejercicio 6: Modelo Naive Bayes con Dataset Infert
+
+El dataset `infert` es un estudio de casos y controles sobre infertilidad secundaria realizado en hospitales de la región de San Francisco. Contiene 248 observaciones de mujeres que:
+
+Casos (83 mujeres): Diagnosticadas con infertilidad secundaria
+Controles (165 mujeres): Sin problemas de fertilidad
+
+Variables incluidas:
+
+`education`: Nivel educativo (0-5 años, 6-11 años, 12+ años)
+
+
+`age`: Edad en años (25-44 años)
+
+
+`parity`: Número de embarazos llevados a término anteriormente (1-6)
+
+
+`induced`: Número de abortos inducidos (0-2)
+
+
+`spontaneous`: Número de abortos espontáneos (0-2)
+
+
+`case`: Variable objetivo (1=infértil, 0=fértil)
+
+```{r infert_data, include=FALSE}
+data(infert, package = "datasets")
+
+data_infert <- infert
+
+str(data_infert)
+```
+
+## Procesamiento de Datos
+
+Seleccionamos las variables que nos interesan que serian todas menos `stratum`
+y `pooled.stratum` ya que son variables para el diseño del estudio y no variables
+predictoras reales
+
+Tambien utilizando la funcion `as.factor()`, convertimos a factor las variables de 
+`education` y `case`
+
+```{r data_processing, include=FALSE}
+# Seleccionamos las variables que nos interesan y transformamos las categóricas
+data_infert_procesado <- data_infert |>
+  select(-c(stratum, pooled.stratum)) |>
+  mutate(
+    education = as.factor(education),
+    case = as.factor(case)
+  )
+
+# Verificar que la conversión fue exitosa
+cat("Variables categóricas convertidas:\n")
+cat("education:", is.factor(data_infert_procesado$education), "\n")
+cat("case:", is.factor(data_infert_procesado$case), "\n")
+cat("Levels de education:", paste(levels(data_infert_procesado$education), collapse = ", "), "\n")
+cat("Levels de case:", paste(levels(data_infert_procesado$case), collapse = ", "), "\n")
+```
+
+## División de Datos (70% - 30%)
+
+Hacemos una division de la muestra donde el 70% seran los datos de entrenamiento
+y el 30% los datos de prueba, dejandonos una proporcion para los 3 conjuntos de datos de:
+
+```{r data_split, echo=FALSE}
+# División estratificada 70%-30%
+train_index <- createDataPartition(data_infert_procesado$case, p = 0.7, 
+                                   list = FALSE)
+train_data <- data_infert_procesado[train_index, ]
+test_data <- data_infert_procesado[-train_index, ]
+
+cat("Datos de entrenamiento:", nrow(train_data), "registros\n")
+cat("Datos de prueba:", nrow(test_data), "registros\n")
+
+# Verificar que las proporciones se mantienen
+cat("\nProporciones en datos originales:\n")
+print(prop.table(table(data_infert_procesado$case)))
+cat("\nProporciones en entrenamiento:\n")
+print(prop.table(table(train_data$case)))
+cat("\nProporciones en prueba:\n")
+print(prop.table(table(test_data$case)))
+```
+
+## Entrenamiento del Modelo Naive Bayes
+ Usamos el clasificador de `naive_bayes` que esta basado en el Teorema de Bayes
+ con la suposicion de indenpendencias condicional entre caracteristicas. Esta 
+ supocision se considera ingenua de alli el nombre del clasificador
+ 
+ Formula matematica:
+ $$
+ p(\mathbf{x}|y = c, \boldsymbol{\theta}) = \prod_{j=1}^{D} p(x_j|y = c, \theta_{jc})
+ $$
+ Hacemos el entrenamiento del modelo con los datos correspondientes de entrenamiento
+ 
+```{r naive_bayes_model}
+# Entrenamiento con Naive Bayes
+nBayes_modelo <- naive_bayes(case ~ education + age + parity + induced +
+                               spontaneous, data = train_data)
+```
+
+## Predicciones y Evaluación
+
+Despues de haber entrenado los datos, utilizamos el conjunto de datos de prueba 
+para poder evaluar el clasificador y calcular la matriz de confunsion
+
+```{r predictions, echo=FALSE}
+
+predicciones <- predict(nBayes_modelo, newdata = test_data)
+
+cm <- confusionMatrix(predicciones, test_data$case)
+
+# 4. Extraer valores
+tn <- cm$table[1,1]  # True Negatives
+fp <- cm$table[1,2]  # False Positives
+fn <- cm$table[2,1]  # False Negatives
+tp <- cm$table[2,2]  # True Positives
+
+# 5. Matriz detallada con labels
+matriz_detallada <- matrix(c(
+  paste0(tn, " (TN)"), paste0(fp, " (FP)"),
+  paste0(fn, " (FN)"), paste0(tp, " (TP)")
+), nrow = 2, byrow = TRUE)
+rownames(matriz_detallada) <- c("Predicción: No Infértil", "Predicción: Infértil")
+colnames(matriz_detallada) <- c("Real: No Infértil", "Real: Infértil")
+
+kable(matriz_detallada, 
+      caption = "Matriz de Confusión Detallada",
+      align = 'c') |>
+  kable_styling(latex_options = "hold_position")
+
+```
+
+## Métricas del Modelo
+
+```{r metrics,echo=FALSE}
+accuracy_manual <- (tp + tn) / (tp + tn + fp + fn)
+sensibilidad_manual <- tp / (tp + fn)  # True Positive Rate
+especificidad_manual <- tn / (tn + fp)  # True Negative Rate
+
+# Verificar con caret
+accuracy_caret <- cm$overall['Accuracy']
+sensibilidad_caret <- cm$byClass['Sensitivity']
+especificidad_caret <- cm$byClass['Specificity']
+
+
+# Tabla comparativa
+metricas_comparacion <- data.frame(
+  Métrica = c("Accuracy", "Sensibilidad", "Especificidad"),
+  Cálculo_Manual = c(accuracy_manual, sensibilidad_manual, especificidad_manual),
+  Función_caret = c(accuracy_caret, sensibilidad_caret, especificidad_caret),
+  Diferencia = c(abs(accuracy_manual - accuracy_caret),
+                 abs(sensibilidad_manual - sensibilidad_caret),
+                 abs(especificidad_manual - especificidad_caret))
+)
+
+kable(metricas_comparacion, 
+      caption = "Verificación de Cálculos de Métricas",
+      digits = 4,
+      row.names = FALSE) |>
+  kable_styling(latex_options = "hold_position")
+```
+
+## Resumen de Resultados
+
+Interpretación Específica:
+
+Accuracy (`r round(accuracy_manual*100, 1)`%):
+
+De cada 100 predicciones, el modelo acierta aproximadamente `r round(accuracy_manual*100, 0)`
+Evaluación: Moderada para un problema médico
+
+Sensibilidad (`r round(sensibilidad_manual*100, 1)`%):
+
+De cada 100 mujeres realmente infértiles, el modelo detecta `r round(sensibilidad_manual*100, 0)`
+Evaluación: Excelente - muy pocas mujeres infértiles quedan sin detectar
+
+Especificidad (`r round(especificidad_manual*100, 1)`%):
+
+De cada 100 mujeres realmente fértiles, solo clasifica correctamente `r round(especificidad_manual*100, 0)`
+Evaluación: Muy deficiente - alta tasa de falsos positivos
+
+El modelo refleja un sesgo hacia la clase mayoritaria (no infértil), pero con una tendencia a sobreclasificar casos positivos. Esto sugiere que las variables predictoras no capturan completamente los patrones de infertilidad secundaria.
+
+
+```{r, echo=FALSE, results='asis'}
+cat("\\newpage")
+```
+
+# Referencias
+
+\setlength{\parindent}{-0.5in}
+\setlength{\leftskip}{0.5in}
+\setlength{\parskip}{24pt}
+\noindent
+
+<div id="refs"></div>
